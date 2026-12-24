@@ -1,0 +1,114 @@
+name: Build OpenStrike PSP EBOOT
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-psp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      # 1) دریافت کد همراه با تمام زیرماژول‌ها
+      - name: Checkout fork with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # 2) نصب Bun
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+
+      # 3) نصب Rust (برای Pocket3D)
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # 4) نصب وابستگی‌های سیستمی مورد نیاز بیلد
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake git wget curl unzip \
+            libssl-dev pkg-config
+
+      # 5) کش کردن زنجیره‌ابزار PSP برای سرعت بیلدهای بعدی
+      - name: Cache PSP toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/pocket-js/pspdev
+          key: pspdev-${{ runner.os }}-v1
+
+      # 6) کش کردن وابستگی‌های Bun
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            node_modules
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lockb', 'package.json') }}
+
+      # 7) نصب وابستگی‌های ریشه
+      - name: Install root dependencies
+        run: bun install
+
+      # 8) بررسی وجود اسکریپت setup (عیب‌یابی)
+      - name: Verify package.json scripts
+        run: |
+          echo "----- package.json scripts -----"
+          cat package.json | head -80
+          echo "----- checking for setup script -----"
+          cat package.json | grep -q '"setup"' && echo "OK: setup found" || (echo "ERROR: setup script missing - fork may be outdated"; exit 1)
+
+      # 9) راه‌اندازی فریم‌ورک (نصب وابستگی‌ها + لینک solid-js)
+      - name: Run framework setup
+        run: bun run setup
+
+      # 10) نصب زنجیره‌ابزار PSP
+      - name: Bootstrap PSP toolchain
+        run: bun run bootstrap
+
+      # 11) بررسی پلتفرم‌ها
+      - name: Check platforms
+        run: bun run check:platforms
+
+      # 12) ساخت UI و خروجی‌های JS/PAK
+      - name: Build UI for PSP
+        run: bun run build:ui
+
+      # 13) بسته‌بندی EBOOT.PBP
+      - name: Package EBOOT.PBP
+        run: bun scripts/psp.ts --package
+
+      # 14) نمایش خروجی‌ها (عیب‌یابی)
+      - name: List build outputs
+        if: always()
+        run: |
+          echo "----- dist/ contents -----"
+          find dist -type f -maxdepth 4 2>/dev/null || echo "dist not found"
+
+      # 15) آپلود EBOOT به‌عنوان artifact
+      - name: Upload EBOOT artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenStrike-PSP-EBOOT
+          path: |
+            dist/**/EBOOT.PBP
+            dist/**/*.pak
+            dist/**/*.js
+          if-no-files-found: error
+
+      # 16) (اختیاری) ساخت Release در صورت تگ‌گذاری
+      - name: Upload to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            dist/**/EBOOT.PBP
+            dist/**/*.pak
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
